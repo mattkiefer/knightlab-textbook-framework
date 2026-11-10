@@ -1,45 +1,61 @@
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { execFileSync } = require('child_process');
 const bookCatalog = require('./bookCatalog');
 const { discoverChapters } = require('./chapterUtils');
 const { isLocalFileModified } = require('./contentUpdate');
+const { hasDownloadsMount, setDownloadsMount } = require('./downloadsMount');
 
 const BOOK_RUNTIME_FILE = '.knightlab-textbook.json';
 const UPDATE_BASE_REF = 'refs/textbook/base';
 const OPEN_TEXTBOOK_COMMAND = 'knightlabTextbookFramework.openTextbook';
 const UPDATE_TEXTBOOK_COMMAND = 'knightlabTextbookFramework.updateTextbook';
+const TOGGLE_DOWNLOADS_COMMAND = 'knightlabTextbookFramework.toggleDownloads';
 let currentPanel;
+let currentBooksView;
+let extensionContext;
 
 async function activate(context) {
-  const openButton = vscode.window.createStatusBarItem(
-    vscode.StatusBarAlignment.Left,
-    100
-  );
-  openButton.text = '$(book) Open Textbook';
-  openButton.tooltip = 'Choose a textbook or open the current textbook';
-  openButton.command = OPEN_TEXTBOOK_COMMAND;
-  openButton.show();
-  context.subscriptions.push(openButton);
+  extensionContext = context;
 
   context.subscriptions.push(
     vscode.commands.registerCommand(OPEN_TEXTBOOK_COMMAND, () => openTextbook(context)),
-    vscode.commands.registerCommand(UPDATE_TEXTBOOK_COMMAND, () => updateTextbook())
+    vscode.commands.registerCommand(UPDATE_TEXTBOOK_COMMAND, () => updateTextbook()),
+    vscode.commands.registerCommand(TOGGLE_DOWNLOADS_COMMAND, () => toggleDownloadsMount())
   );
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('knightlabTextbook.books', {
       resolveWebviewView: (view) => {
+        currentBooksView = view;
         const knightLabLogoUri = view.webview.asWebviewUri(
           vscode.Uri.joinPath(context.extensionUri, 'resources', 'icons', 'knightlab-color.png')
         );
         view.webview.options = {
+          enableScripts: true,
           enableCommandUris: [OPEN_TEXTBOOK_COMMAND],
           localResourceRoots: [
             vscode.Uri.joinPath(context.extensionUri, 'resources', 'icons'),
           ],
         };
         view.webview.html = getBooksViewHtml(knightLabLogoUri);
+        view.webview.onDidReceiveMessage(async (message) => {
+          if (message.command === 'openChapter') {
+            await openChapter(message.folder);
+          } else if (message.command === 'updateTextbook') {
+            await updateBookContent();
+            await showTableOfContents();
+          } else if (message.command === 'chooseBook') {
+            await selectBook(context);
+          } else if (message.command === 'toggleDownloads') {
+            await toggleDownloadsMount();
+          }
+        });
+        view.onDidDispose(() => {
+          if (currentBooksView === view) currentBooksView = undefined;
+        });
+        void showTableOfContents();
       },
     })
   );
@@ -56,7 +72,7 @@ async function activate(context) {
   }
 
   const root = getWorkspaceRootUri();
-  if (root && await hasDevContainer(root) && !isInDevContainer()) {
+  if (root && await hasDevContainer(root) && !isInDevContainer() && !isCodespaces()) {
     if (isDockerRunning()) {
       await vscode.commands.executeCommand('remote-containers.reopenInContainer');
       return;
@@ -66,11 +82,13 @@ async function activate(context) {
     );
   }
 
-  openTextbookPanel(context);
+  await showTableOfContents();
 }
 
 function deactivate() {
   currentPanel = undefined;
+  currentBooksView = undefined;
+  extensionContext = undefined;
 }
 
 async function openTextbook(context) {
@@ -82,60 +100,42 @@ async function openTextbook(context) {
     return;
   }
   if (config) {
-    openTextbookPanel(context);
+    await vscode.commands.executeCommand('workbench.view.extension.knightlabTextbook');
+    await showTableOfContents();
     return;
   }
   await selectBook(context);
 }
 
-function openTextbookPanel(context) {
-  if (currentPanel) {
-    currentPanel.reveal(vscode.ViewColumn.One);
-    void showTableOfContents();
-    return;
-  }
-
-  currentPanel = vscode.window.createWebviewPanel(
-    'knightlabTextbook',
-    'Knight Lab Textbook',
-    vscode.ViewColumn.One,
-    { enableScripts: true }
-  );
-  currentPanel.webview.html = getTextbookHtml([], 'Knight Lab Textbook');
-  currentPanel.webview.onDidReceiveMessage(async (message) => {
-    if (message.command === 'openChapter') {
-      await openChapter(message.folder);
-    } else if (message.command === 'backToToc') {
-      await showTableOfContents();
-    } else if (message.command === 'updateTextbook') {
-      await updateBookContent();
-      await showTableOfContents();
-    } else if (message.command === 'chooseBook') {
-      await selectBook(context);
-    }
-  });
-  currentPanel.onDidDispose(() => {
-    currentPanel = undefined;
-  });
-  void showTableOfContents();
-}
-
 async function showTableOfContents() {
-  if (!currentPanel) return;
+  if (!currentBooksView) return;
   try {
     const config = await readBookConfig();
     if (!config) {
-      currentPanel.webview.html = getTextbookHtml([], 'Knight Lab Textbook');
+      const logoUri = currentBooksView.webview.asWebviewUri(
+        vscode.Uri.joinPath(extensionContext.extensionUri, 'resources', 'icons', 'knightlab-color.png')
+      );
+      currentBooksView.webview.html = getBooksViewHtml(logoUri);
       return;
     }
     const hostRoot = await getHostBookRoot();
     const chapters = await discoverChapters(hostRoot);
-    if (currentPanel) {
-      currentPanel.webview.html = getTextbookHtml(chapters, config.title);
+    const downloadsStatus = await getDownloadsMountStatus(hostRoot);
+    if (currentBooksView) {
+      currentBooksView.webview.html = getTextbookHtml(
+        chapters,
+        config.title,
+        downloadsStatus
+      );
     }
   } catch (error) {
     vscode.window.showErrorMessage(`Could not load textbook chapters: ${error.message}`);
-    if (currentPanel) currentPanel.webview.html = getTextbookHtml([], 'Knight Lab Textbook');
+    if (currentBooksView) {
+      const logoUri = currentBooksView.webview.asWebviewUri(
+        vscode.Uri.joinPath(extensionContext.extensionUri, 'resources', 'icons', 'knightlab-color.png')
+      );
+      currentBooksView.webview.html = getBooksViewHtml(logoUri);
+    }
   }
 }
 
@@ -155,12 +155,11 @@ async function openChapter(folderName) {
     const lessonUri = vscode.Uri.joinPath(root, ...chapter.lesson.split('/'));
     try {
       const lesson = await vscode.workspace.fs.readFile(lessonUri);
-      if (currentPanel) {
-        currentPanel.webview.html = getLessonHtml(
-          Buffer.from(lesson).toString('utf-8'),
-          chapter.title
-        );
-      }
+      openLessonPanel();
+      currentPanel.webview.html = getLessonHtml(
+        Buffer.from(lesson).toString('utf-8'),
+        chapter.title
+      );
     } catch (error) {
       if (!isFileNotFound(error)) throw error;
       vscode.window.showErrorMessage(`Chapter "${chapter.title}" does not have a lesson.html file.`);
@@ -180,6 +179,28 @@ async function openChapter(folderName) {
   }
 }
 
+function openLessonPanel() {
+  if (currentPanel) {
+    currentPanel.reveal(vscode.ViewColumn.One);
+    return;
+  }
+  currentPanel = vscode.window.createWebviewPanel(
+    'knightlabTextbookLesson',
+    'Knight Lab Lesson',
+    vscode.ViewColumn.One,
+    { enableScripts: true }
+  );
+  currentPanel.webview.onDidReceiveMessage((message) => {
+    if (message.command === 'backToToc') {
+      currentPanel?.dispose();
+      void vscode.commands.executeCommand('workbench.view.extension.knightlabTextbook');
+    }
+  });
+  currentPanel.onDidDispose(() => {
+    currentPanel = undefined;
+  });
+}
+
 async function selectBook(context) {
   const selected = await vscode.window.showQuickPick(
     bookCatalog.map((book) => ({
@@ -188,34 +209,26 @@ async function selectBook(context) {
       detail: book.repository,
       book,
     })),
-    { placeHolder: 'Choose a textbook to download' }
+    { placeHolder: 'Choose a textbook to open or download' }
   );
   if (!selected) return;
 
-  const parent = await vscode.window.showOpenDialog({
-    canSelectFiles: false,
-    canSelectFolders: true,
-    canSelectMany: false,
-    openLabel: 'Choose a folder for this textbook',
-  });
-  if (!parent?.length) return;
-
-  const destination = path.join(parent[0].fsPath, selected.book.folderName);
+  const booksDirectory = getBooksDirectory();
+  const destination = path.join(booksDirectory, selected.book.folderName);
   if (fs.existsSync(destination)) {
-    vscode.window.showErrorMessage(
-      `The folder already exists: ${destination}. Choose a different parent folder.`
-    );
+    await openBookFolder(context, selected.book, destination);
     return;
   }
 
   try {
+    fs.mkdirSync(booksDirectory, { recursive: true });
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
         title: `Downloading ${selected.book.title}…`,
       },
       async () => {
-        runGit(parent[0].fsPath, [
+        runGit(booksDirectory, [
           'clone',
           '--branch',
           selected.book.branch,
@@ -226,24 +239,199 @@ async function selectBook(context) {
       }
     );
 
-    const configPath = path.join(destination, 'textbook.json');
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    if (config.id !== selected.book.id) {
-      throw new Error('The downloaded textbook ID does not match the framework catalog.');
-    }
-    if (!fs.statSync(path.join(destination, 'chapters')).isDirectory()) {
-      throw new Error('The selected repository does not contain a chapters/ folder.');
-    }
+    validateBookCheckout(selected.book, destination);
 
-    installRuntimeFiles(context.extensionPath, destination);
-    runGit(destination, ['update-ref', UPDATE_BASE_REF, `refs/remotes/origin/${selected.book.branch}`]);
+    await openBookFolder(context, selected.book, destination);
+  } catch (error) {
+    vscode.window.showErrorMessage(`Could not open ${selected.book.title}: ${formatProcessError(error)}`);
+  }
+}
+
+function getBooksDirectory() {
+  const configured = vscode.workspace
+    .getConfiguration('knightlab.textbook')
+    .get('booksDirectory', '')
+    .trim();
+  if (!configured) {
+    return path.join(os.homedir(), 'Documents', 'GitHub', 'knightlab-books');
+  }
+  if (configured === '~') return os.homedir();
+  if (configured.startsWith(`~${path.sep}`)) {
+    return path.join(os.homedir(), configured.slice(2));
+  }
+  return path.resolve(configured);
+}
+
+function validateBookCheckout(book, bookPath) {
+  const config = JSON.parse(fs.readFileSync(path.join(bookPath, 'textbook.json'), 'utf8'));
+  if (config.id !== book.id || !config.title) {
+    throw new Error('The folder is not the selected textbook.');
+  }
+  if (!fs.statSync(path.join(bookPath, 'chapters')).isDirectory()) {
+    throw new Error('The textbook does not contain a chapters/ folder.');
+  }
+}
+
+async function openBookFolder(context, book, bookPath) {
+  try {
+    validateBookCheckout(book, bookPath);
+    if (!fs.existsSync(path.join(bookPath, '.devcontainer', 'devcontainer.json'))) {
+      installRuntimeFiles(context.extensionPath, bookPath);
+    }
+    try {
+      runGit(bookPath, ['show-ref', '--verify', '--quiet', UPDATE_BASE_REF]);
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      runGit(bookPath, [
+        'update-ref',
+        UPDATE_BASE_REF,
+        `refs/remotes/origin/${book.branch}`,
+      ]);
+    }
     await vscode.commands.executeCommand(
       'vscode.openFolder',
-      vscode.Uri.file(destination),
+      vscode.Uri.file(bookPath),
       { forceNewWindow: true }
     );
   } catch (error) {
-    vscode.window.showErrorMessage(`Could not open ${selected.book.title}: ${formatProcessError(error)}`);
+    vscode.window.showErrorMessage(`Could not reopen ${book.title}: ${error.message}`);
+  }
+}
+
+async function getDownloadsMountStatus(bookRoot) {
+  if (isCodespaces()) {
+    return {
+      configured: false,
+      mounted: undefined,
+      containerFound: false,
+      error: 'Use the Codespaces Explorer to add files; host Downloads mounts are not supported.',
+      available: false,
+    };
+  }
+  try {
+    const configPath = path.join(bookRoot, '.devcontainer', 'devcontainer.json');
+    const devcontainer = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const configured = hasDownloadsMount(devcontainer);
+    const actual = inspectDownloadsMount(bookRoot);
+    return {
+      configured,
+      mounted: actual.mounted,
+      containerFound: actual.containerFound,
+      error: actual.error,
+      available: true,
+    };
+  } catch (error) {
+    return {
+      configured: false,
+      mounted: undefined,
+      containerFound: false,
+      error: error.message,
+      available: true,
+    };
+  }
+}
+
+function inspectDownloadsMount(bookRoot) {
+  if (isCodespaces()) {
+    return { mounted: undefined, containerFound: false };
+  }
+  if (isInDevContainer()) {
+    return {
+      mounted: fs.existsSync(path.join(os.homedir(), 'Downloads')),
+      containerFound: true,
+    };
+  }
+
+  let containerIds;
+  try {
+    containerIds = execFileSync('docker', ['ps', '-q'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim().split('\n').filter(Boolean);
+  } catch (error) {
+    return { mounted: undefined, containerFound: false, error: formatProcessError(error) };
+  }
+
+  for (const containerId of containerIds) {
+    try {
+      const inspected = JSON.parse(execFileSync('docker', ['inspect', containerId], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }))[0];
+      const labels = inspected.Config?.Labels || {};
+      const localFolder = labels['devcontainer.local_folder'];
+      const workspaceMount = (inspected.Mounts || []).find(
+        (mount) => mount.Destination === '/home/student'
+      );
+      const matchesBook = (localFolder
+        && normalizeHostPath(localFolder) === normalizeHostPath(bookRoot))
+        || (workspaceMount
+          && normalizeHostPath(workspaceMount.Source) === normalizeHostPath(bookRoot));
+      if (!matchesBook) continue;
+
+      return {
+        mounted: (inspected.Mounts || []).some(
+          (mount) => mount.Destination === '/home/student/Downloads'
+        ),
+        containerFound: true,
+      };
+    } catch (error) {
+      return { mounted: undefined, containerFound: false, error: formatProcessError(error) };
+    }
+  }
+
+  return { mounted: false, containerFound: false };
+}
+
+function normalizeHostPath(hostPath) {
+  const resolved = path.resolve(hostPath).replace(/\\/g, '/');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+async function toggleDownloadsMount() {
+  if (isCodespaces()) {
+    vscode.window.showInformationMessage(
+      'Host Downloads mounts are not available in Codespaces. Use the Explorer to upload files.'
+    );
+    return;
+  }
+  try {
+    const bookRoot = await getHostBookRoot();
+    const configPath = path.join(bookRoot, '.devcontainer', 'devcontainer.json');
+    const devcontainer = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const configured = hasDownloadsMount(devcontainer);
+    const actual = inspectDownloadsMount(bookRoot);
+    const reconcile = actual.containerFound
+      && actual.mounted !== undefined
+      && actual.mounted !== configured;
+    const enable = reconcile ? configured : !configured;
+    const action = reconcile
+      ? `Rebuild to ${enable ? 'mount' : 'unmount'} Downloads`
+      : enable ? 'Mount Downloads' : 'Unmount Downloads';
+    const confirmation = await vscode.window.showWarningMessage(
+      `${action}? ${enable ? 'Programs in the container will be able to read and modify files in your host Downloads folder. ' : ''}The Dev Container will restart, stopping running terminals and processes. Files in Downloads will remain on your computer.`,
+      { modal: true },
+      'Continue'
+    );
+    if (confirmation !== 'Continue') return;
+
+    if (!reconcile) {
+      setDownloadsMount(devcontainer, enable);
+      fs.writeFileSync(configPath, `${JSON.stringify(devcontainer, null, 2)}\n`, 'utf8');
+    }
+
+    if (isInDevContainer()) {
+      await vscode.commands.executeCommand('remote-containers.rebuildContainer');
+    } else if (isDockerRunning()) {
+      await vscode.commands.executeCommand('remote-containers.reopenInContainer');
+    } else {
+      vscode.window.showWarningMessage(
+        `Downloads access is ${enable ? 'configured' : 'removed'} and will take effect the next time you open this textbook in its Dev Container.`
+      );
+    }
+    await showTableOfContents();
+  } catch (error) {
+    vscode.window.showErrorMessage(`Could not change Downloads access: ${formatProcessError(error)}`);
   }
 }
 
@@ -427,7 +615,7 @@ async function readBookConfig() {
 async function getHostBookRoot() {
   const root = getWorkspaceRootUri();
   if (!root) throw new Error('Open a textbook folder first.');
-  if (root.scheme === 'file') return root.fsPath;
+  if (root.scheme === 'file' || vscode.env.remoteName || isCodespaces()) return root.fsPath;
 
   try {
     const bytes = await vscode.workspace.fs.readFile(
@@ -464,6 +652,10 @@ function isFileNotFound(error) {
 
 function isInDevContainer() {
   return vscode.env.remoteName === 'dev-container';
+}
+
+function isCodespaces() {
+  return process.env.CODESPACES === 'true' || vscode.env.remoteName === 'codespaces';
 }
 
 function isDockerRunning() {
@@ -532,13 +724,29 @@ function getBooksViewHtml(knightLabLogoUri) {
 </html>`;
 }
 
-function getTextbookHtml(chapters, title) {
+function getTextbookHtml(chapters, title, downloadsStatus) {
   const items = chapters.map((chapter) => `
     <li data-folder="${escapeHtml(chapter.folder)}">
       <span class="chapter-title">${escapeHtml(chapter.title)}</span>
       ${chapter.language ? `<span class="lang-tag">${escapeHtml(chapter.language)}</span>` : ''}
     </li>
   `).join('');
+  const downloadsMessage = downloadsStatus.available === false
+    ? downloadsStatus.error
+    : downloadsStatus.error
+    ? `Could not verify the running mount: ${downloadsStatus.error}`
+    : downloadsStatus.containerFound && downloadsStatus.mounted !== downloadsStatus.configured
+      ? 'The running container does not match the saved setting; rebuild required.'
+      : downloadsStatus.containerFound
+        ? downloadsStatus.mounted
+          ? 'Downloads is mounted in the running container.'
+          : 'Downloads is not mounted in the running container.'
+        : downloadsStatus.configured
+          ? 'Configured; it will be available when the textbook container starts.'
+          : 'Not mounted.';
+  const downloadsControls = downloadsStatus.available === false
+    ? ''
+    : `<button id="toggle-downloads">${downloadsStatus.configured ? 'Unmount Downloads' : 'Mount Downloads'}</button>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -546,24 +754,21 @@ function getTextbookHtml(chapters, title) {
   <meta charset="UTF-8">
   <style>
     body {
-      max-width: 720px;
-      margin: 0 auto;
-      padding: 3rem 2rem;
+      margin: 0;
+      padding: 0.75rem;
       color: var(--vscode-foreground);
-      background: var(--vscode-editor-background);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--vscode-font-family);
     }
-    h1 { color: #fbfbfb; margin-bottom: 1.5rem; }
+    h1 { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
     ul { list-style: none; padding: 0; }
     li {
-      border: 1px solid var(--vscode-panel-border);
-      border-radius: 6px;
-      padding: 1rem 1.25rem;
-      margin: 0.75rem 0;
+      border-radius: 3px;
+      padding: 0.55rem 0.65rem;
+      margin: 0.2rem 0;
       cursor: pointer;
     }
     li:hover { background: var(--vscode-list-hoverBackground); }
-    .chapter-title { font-weight: 600; font-size: 1.05rem; }
+    .chapter-title { font-weight: 500; }
     .lang-tag {
       display: inline-block;
       background: var(--vscode-badge-background);
@@ -574,33 +779,34 @@ function getTextbookHtml(chapters, title) {
       margin-left: 0.5rem;
     }
     .header {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 1rem;
+      margin: 0 0 0.6rem;
     }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.6rem 0; }
+    .downloads { border-top: 1px solid var(--vscode-panel-border); padding-top: 0.55rem; }
+    .downloads p { margin: 0 0 0.4rem; font-size: 0.9em; }
     button {
       color: var(--vscode-button-foreground);
       background: var(--vscode-button-background);
       border: 0;
-      border-radius: 4px;
-      padding: 0.45rem 0.75rem;
+      border-radius: 2px;
+      padding: 0.35rem 0.55rem;
       cursor: pointer;
-      white-space: nowrap;
     }
     button:hover { background: var(--vscode-button-hoverBackground); }
-    .back {
-      display: inline-block;
-      color: var(--vscode-textLink-foreground);
-      margin-bottom: 1rem;
-      cursor: pointer;
-    }
+    p { color: var(--vscode-descriptionForeground); }
   </style>
 </head>
 <body>
   <div class="header">
     <h1>${escapeHtml(title)}</h1>
-    <button id="update">Update Textbook</button>
+  </div>
+  <div class="actions">
+    <button id="update">Update</button>
+    <button id="choose">Choose another textbook</button>
+  </div>
+  <div class="downloads">
+    <p>${escapeHtml(downloadsMessage)}</p>
+    ${downloadsControls}
   </div>
   <ul id="chapters">${items}</ul>
   ${chapters.length ? '' : '<p>No folders found inside chapters/.</p>'}
@@ -613,6 +819,12 @@ function getTextbookHtml(chapters, title) {
     });
     document.getElementById('update').addEventListener('click', () => {
       vscode.postMessage({ command: 'updateTextbook' });
+    });
+    document.getElementById('choose').addEventListener('click', () => {
+      vscode.postMessage({ command: 'chooseBook' });
+    });
+    document.getElementById('toggle-downloads')?.addEventListener('click', () => {
+      vscode.postMessage({ command: 'toggleDownloads' });
     });
   </script>
 </body>

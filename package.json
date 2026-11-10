@@ -16,6 +16,7 @@
   ],
   "main": "./extension.js",
   "extensionKind": [
+    "workspace",
     "ui"
   ],
   "extensionDependencies": [
@@ -26,7 +27,8 @@
     "onView:knightlabTextbook.books",
     "workspaceContains:textbook.json",
     "onCommand:knightlabTextbookFramework.openTextbook",
-    "onCommand:knightlabTextbookFramework.updateTextbook"
+    "onCommand:knightlabTextbookFramework.updateTextbook",
+    "onCommand:knightlabTextbookFramework.toggleDownloads"
   ],
   "contributes": {
     "commands": [
@@ -37,6 +39,10 @@
       {
         "command": "knightlabTextbookFramework.updateTextbook",
         "title": "Knight Lab: Update Textbook"
+      },
+      {
+        "command": "knightlabTextbookFramework.toggleDownloads",
+        "title": "Knight Lab: Toggle Downloads Folder Access"
       }
     ],
     "viewsContainers": {
@@ -64,6 +70,12 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically open the table of contents when a textbook workspace opens."
+        },
+        "knightlab.textbook.booksDirectory": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Directory for textbook checkouts. Defaults to ~/Documents/GitHub/knightlab-books."
         }
       }
     }
