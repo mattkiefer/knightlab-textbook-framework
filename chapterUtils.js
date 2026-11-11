@@ -6,12 +6,6 @@ const chapterNameCollator = new Intl.Collator(undefined, {
   sensitivity: 'base',
 });
 
-const starterLanguage = {
-  '.js': 'Node',
-  '.py': 'Python',
-  '.r': 'R',
-};
-
 function getChapterTitle(folderName) {
   return folderName
     .replace(/^\d+(?:\.\d+)*(?=[-_\s]|$)[-_\s]*/, '')
@@ -26,27 +20,10 @@ async function discoverChapters(bookRoot) {
     .filter((entry) => entry.isDirectory())
     .sort((a, b) => chapterNameCollator.compare(a.name, b.name));
 
-  return Promise.all(folders.map(async (folder) => {
-    const folderPath = path.join(chaptersRoot, folder.name);
-    const files = await fs.readdir(folderPath, { withFileTypes: true });
-    const starterFile = files
-      .filter((entry) =>
-        entry.isFile() && Object.hasOwn(starterLanguage, path.extname(entry.name).toLowerCase())
-      )
-      .map((entry) => entry.name)
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))[0];
-
-    return {
-      folder: folder.name,
-      title: getChapterTitle(folder.name),
-      lesson: path.posix.join('chapters', folder.name, 'lesson.html'),
-      starter: starterFile
-        ? path.posix.join('chapters', folder.name, starterFile)
-        : undefined,
-      language: starterFile
-        ? starterLanguage[path.extname(starterFile).toLowerCase()]
-        : undefined,
-    };
+  return folders.map((folder) => ({
+    folder: folder.name,
+    title: getChapterTitle(folder.name),
+    lesson: path.posix.join('chapters', folder.name, 'lesson.html'),
   }));
 }
 

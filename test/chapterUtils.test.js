@@ -31,8 +31,7 @@ test('discovers immediate chapter folders and naturally sorts decimal names', as
     'un-numbered',
   ]);
   assert.equal(results[0].title, 'data');
-  assert.equal(results[0].starter, 'chapters/1.2-data/load.py');
-  assert.equal(results[0].language, 'Python');
-  assert.equal(results[1].starter, undefined);
-  assert.equal(results[2].language, 'R');
+  assert.equal(results[0].lesson, 'chapters/1.2-data/lesson.html');
+  assert.equal(Object.hasOwn(results[0], 'starter'), false);
+  assert.equal(Object.hasOwn(results[0], 'language'), false);
 });

@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 const { execFileSync } = require('child_process');
 const bookCatalog = require('./bookCatalog');
+const { getRepositoryFolderName, validateGitRepositoryUrl } = require('./bookHelpers');
 const { discoverChapters } = require('./chapterUtils');
 const { isLocalFileModified } = require('./contentUpdate');
 const { hasDownloadsMount, setDownloadsMount } = require('./downloadsMount');
@@ -166,14 +167,6 @@ async function openChapter(folderName) {
       return;
     }
 
-    if (chapter.starter) {
-      const starterUri = vscode.Uri.joinPath(root, ...chapter.starter.split('/'));
-      const document = await vscode.workspace.openTextDocument(starterUri);
-      await vscode.window.showTextDocument(document, {
-        viewColumn: vscode.ViewColumn.Two,
-        preview: false,
-      });
-    }
   } catch (error) {
     vscode.window.showErrorMessage(`Could not open chapter: ${error.message}`);
   }
@@ -203,15 +196,26 @@ function openLessonPanel() {
 
 async function selectBook(context) {
   const selected = await vscode.window.showQuickPick(
-    bookCatalog.map((book) => ({
-      label: book.title,
-      description: book.description,
-      detail: book.repository,
-      book,
-    })),
+    [
+      ...bookCatalog.map((book) => ({
+        label: book.title,
+        description: book.description,
+        detail: book.repository,
+        book,
+      })),
+      {
+        label: '$(add) Clone a textbook from a Git repository URL…',
+        description: 'Paste a Git repository URL',
+        isCustomRepository: true,
+      },
+    ],
     { placeHolder: 'Choose a textbook to open or download' }
   );
   if (!selected) return;
+  if (selected.isCustomRepository) {
+    await cloneBookFromRepository(context);
+    return;
+  }
 
   const booksDirectory = getBooksDirectory();
   const destination = path.join(booksDirectory, selected.book.folderName);
@@ -247,6 +251,54 @@ async function selectBook(context) {
   }
 }
 
+async function cloneBookFromRepository(context) {
+  const repository = await vscode.window.showInputBox({
+    prompt: 'Paste the Git repository URL for the textbook',
+    placeHolder: 'https://github.com/organization/textbook-content.git',
+    ignoreFocusOut: true,
+    validateInput: validateGitRepositoryUrl,
+  });
+  if (!repository) return;
+
+  try {
+    const folderName = getRepositoryFolderName(repository);
+    const booksDirectory = getBooksDirectory();
+    const destination = path.join(booksDirectory, folderName);
+    if (fs.existsSync(destination)) {
+      throw new Error(`A checkout already exists at ${destination}.`);
+    }
+
+    fs.mkdirSync(booksDirectory, { recursive: true });
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Downloading textbook…',
+      },
+      async () => {
+        runGit(booksDirectory, [
+          'clone',
+          '--single-branch',
+          repository.trim(),
+          destination,
+        ]);
+      }
+    );
+
+    const config = validateBookCheckout(undefined, destination);
+    const book = {
+      id: config.id,
+      title: config.title,
+      branch: runGit(destination, ['branch', '--show-current']),
+      repository: runGit(destination, ['config', '--get', 'remote.origin.url']),
+      folderName,
+    };
+    if (!book.branch) throw new Error('The repository has no checked-out branch.');
+    await openBookFolder(context, book, destination);
+  } catch (error) {
+    vscode.window.showErrorMessage(`Could not download textbook: ${formatProcessError(error)}`);
+  }
+}
+
 function getBooksDirectory() {
   const configured = vscode.workspace
     .getConfiguration('knightlab.textbook')
@@ -264,12 +316,13 @@ function getBooksDirectory() {
 
 function validateBookCheckout(book, bookPath) {
   const config = JSON.parse(fs.readFileSync(path.join(bookPath, 'textbook.json'), 'utf8'));
-  if (config.id !== book.id || !config.title) {
-    throw new Error('The folder is not the selected textbook.');
+  if (!config.id || !config.title || (book && config.id !== book.id)) {
+    throw new Error('The repository does not contain a valid textbook.json for this textbook.');
   }
   if (!fs.statSync(path.join(bookPath, 'chapters')).isDirectory()) {
     throw new Error('The textbook does not contain a chapters/ folder.');
   }
+  return config;
 }
 
 async function openBookFolder(context, book, bookPath) {
@@ -472,10 +525,8 @@ async function updateBookContent() {
   try {
     const config = await readBookConfig();
     if (!config) throw new Error('No textbook is open.');
-    const book = bookCatalog.find((item) => item.id === config.id);
-    if (!book) throw new Error(`The framework catalog has no entry for textbook "${config.id}".`);
-
     const root = await getHostBookRoot();
+    const book = getBookForUpdate(config, root);
     await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
@@ -555,6 +606,22 @@ async function updateBookContent() {
   } catch (error) {
     vscode.window.showErrorMessage(`Textbook update failed: ${formatProcessError(error)}`);
   }
+}
+
+function getBookForUpdate(config, root) {
+  const catalogBook = bookCatalog.find((item) => item.id === config.id);
+  if (catalogBook) return catalogBook;
+
+  let branch;
+  try {
+    branch = runGit(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
+      .replace(/^origin\//, '');
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    branch = runGit(root, ['branch', '--show-current']);
+  }
+  if (!branch) throw new Error('Could not determine the textbook repository branch.');
+  return { title: config.title, branch };
 }
 
 function findVersionedPath(absolutePath) {
@@ -728,7 +795,6 @@ function getTextbookHtml(chapters, title, downloadsStatus) {
   const items = chapters.map((chapter) => `
     <li data-folder="${escapeHtml(chapter.folder)}">
       <span class="chapter-title">${escapeHtml(chapter.title)}</span>
-      ${chapter.language ? `<span class="lang-tag">${escapeHtml(chapter.language)}</span>` : ''}
     </li>
   `).join('');
   const downloadsMessage = downloadsStatus.available === false
@@ -769,15 +835,6 @@ function getTextbookHtml(chapters, title, downloadsStatus) {
     }
     li:hover { background: var(--vscode-list-hoverBackground); }
     .chapter-title { font-weight: 500; }
-    .lang-tag {
-      display: inline-block;
-      background: var(--vscode-badge-background);
-      color: var(--vscode-badge-foreground);
-      padding: 0.1rem 0.5rem;
-      border-radius: 3px;
-      font-size: 0.75rem;
-      margin-left: 0.5rem;
-    }
     .header {
       margin: 0 0 0.6rem;
     }
