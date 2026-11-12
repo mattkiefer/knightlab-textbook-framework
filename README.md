@@ -1,6 +1,17 @@
 # Knight Lab Textbook Framework
 
+![Knight Lab logo](./resources/icons/knightlab-color.png)
+
 This repository contains the reusable VS Code extension and Dev Container template. Textbook material lives in a separate content repository.
+
+## VS Code extension
+
+The extension provides a student-facing workflow for working with textbook repositories in VS Code:
+
+- Browse available books in the **Books** view, or clone a textbook from its Git repository URL.
+- Open chapter lessons in a dedicated pane and choose source files from the Explorer.
+- Fetch textbook updates while preserving student-edited files.
+- Optionally mount the host Downloads folder into the Dev Container; enabling or disabling the mount rebuilds or reopens the container.
 
 ## Current book
 
