@@ -28,7 +28,7 @@ fi
 
 if [[ ! -d "/Applications/Docker.app" ]]; then
   echo "Installing Docker Desktop..."
-  brew install --cask docker
+  brew reinstall --cask docker-desktop
 fi
 
 if [[ ! -x "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" ]]; then
