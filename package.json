@@ -14,13 +14,10 @@
   "categories": [
     "Education"
   ],
-  "main": "./extension.js",
+  "main": "./extension/index.js",
   "extensionKind": [
     "workspace",
     "ui"
-  ],
-  "extensionDependencies": [
-    "ms-vscode-remote.remote-containers"
   ],
   "activationEvents": [
     "onStartupFinished",

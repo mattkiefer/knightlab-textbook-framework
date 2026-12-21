@@ -1,3 +1,7 @@
+/**
+ * Built-in textbook catalog used to present books in the picker and select
+ * their canonical branch and checkout folder.
+ */
 module.exports = [
   {
     id: 'intro-data',

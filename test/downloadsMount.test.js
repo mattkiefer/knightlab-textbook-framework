@@ -4,7 +4,7 @@ const {
   DOWNLOADS_MOUNT,
   hasDownloadsMount,
   setDownloadsMount,
-} = require('../downloadsMount');
+} = require('../extension/downloadsMount');
 
 test('adds and removes the Downloads bind mount without disturbing other mounts', () => {
   const config = {

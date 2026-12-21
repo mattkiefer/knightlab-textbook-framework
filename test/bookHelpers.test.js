@@ -3,7 +3,7 @@ const test = require('node:test');
 const {
   getRepositoryFolderName,
   validateGitRepositoryUrl,
-} = require('../bookHelpers');
+} = require('../extension/bookHelpers');
 
 test('accepts common HTTPS, SSH, Git, and SCP-style repository URLs', () => {
   for (const repository of [

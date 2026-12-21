@@ -1,3 +1,16 @@
+/**
+ * URL validation and checkout-folder helpers for user-supplied repositories.
+ *
+ * Validation accepts common clone URL formats while rejecting malformed URLs,
+ * unsupported protocols, query/fragment URLs, and embedded HTTP passwords.
+ */
+
+/**
+ * Validates a user-entered Git URL for use with Git clone.
+ *
+ * @param {string} value Candidate repository URL.
+ * @returns {string|undefined} Validation message, or undefined when accepted.
+ */
 function validateGitRepositoryUrl(value) {
   const repository = value.trim();
   if (!repository) return 'Enter a Git repository URL.';
@@ -22,6 +35,12 @@ function validateGitRepositoryUrl(value) {
   return 'Enter an HTTPS, SSH, Git, or SCP-style Git repository URL.';
 }
 
+/**
+ * Converts the final repository path component to a safe checkout folder name.
+ *
+ * @param {string} repository Valid repository URL.
+ * @returns {string} Sanitized local directory name.
+ */
 function getRepositoryFolderName(repository) {
   let repositoryPath;
   if (/^[^/\\\s:]+:\/\//.test(repository)) {

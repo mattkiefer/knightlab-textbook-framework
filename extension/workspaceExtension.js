@@ -1,9 +1,22 @@
+/**
+ * Stages a local framework extension copy and install hook in a book workspace.
+ *
+ * This helper is used when preparing a textbook Dev Container so remote VS Code
+ * can install the framework from the workspace without publishing it separately.
+ */
 const fs = require('fs');
 const path = require('path');
 
 const INSTALL_COMMAND = 'bash .devcontainer/install-framework-extension.sh';
 const EXTENSION_SOURCE_FOLDER = 'knightlab-framework-extension';
 
+/**
+ * Copies extension resources into the book and ensures its post-attach install hook.
+ *
+ * @param {string} extensionPath Framework extension directory.
+ * @param {string} bookRoot Textbook checkout path.
+ * @returns {void}
+ */
 function stageWorkspaceExtension(extensionPath, bookRoot) {
   const devcontainerPath = path.join(bookRoot, '.devcontainer');
   const configPath = path.join(devcontainerPath, 'devcontainer.json');
@@ -33,6 +46,12 @@ function stageWorkspaceExtension(extensionPath, bookRoot) {
   }
 }
 
+/**
+ * Adds the framework installation hook without duplicating an existing command.
+ *
+ * @param {object} devcontainer Parsed Dev Container configuration, updated in place.
+ * @returns {void}
+ */
 function addInstallCommand(devcontainer) {
   const current = devcontainer.postAttachCommand;
   if (!current) {

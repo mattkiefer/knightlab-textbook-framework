@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { discoverChapters, getChapterTitle } = require('../chapterUtils');
+const { discoverChapters, getChapterTitle } = require('../extension/chapterUtils');
 
 test('removes optional integer and decimal numbering from chapter titles', () => {
   assert.equal(getChapterTitle('1-intro-to-data'), 'intro to data');

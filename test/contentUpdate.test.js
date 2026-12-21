@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { isLocalFileModified } = require('../contentUpdate');
+const { isLocalFileModified } = require('../extension/contentUpdate');
 
 test('compares local chapter files to the previously published content', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'knightlab-update-'));

@@ -15,7 +15,7 @@ The extension provides a student-facing workflow for working with textbook repos
 
 ## Current book
 
-The extension's book picker is configured in `bookCatalog.js`. It currently lists the Introduction to Data book at:
+The extension's book picker is configured in [`extension/bookCatalog.js`](./extension/bookCatalog.js). It currently lists the Introduction to Data book at:
 
 `https://github.com/mattkiefer/knightlab-textbook-content`
 
@@ -36,7 +36,7 @@ The Downloads bind mount resolves the host home directory using VS Code's `HOME`
 
 The content repository's checked-in `.devcontainer/` configuration uses the same Dockerfile for desktop VS Code and GitHub Codespaces. The framework extension prefers the workspace extension host when remote, so Git and file operations run in the Linux container when the extension is installed there. The custom sidebar still needs to be distributed to Codespaces separately. Codespaces uses its own file browser instead of the local Downloads mount.
 
-The installers download the latest framework source from this repository's `main` branch and package the extension locally. Node.js is used only for that packaging step.
+The installers download the latest framework source from this repository's `main` branch and package the extension locally. Node.js is used only for that packaging step. The desktop workflow requires the Dev Containers extension, which the installers install separately.
 
 Chapter folders can have optional numeric prefixes, including decimals (for example `1.2-data`). Selecting a chapter opens its `lesson.html` file in the lesson pane. Code files remain available in the Explorer for students to choose themselves.
 
