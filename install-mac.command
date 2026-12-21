@@ -28,12 +28,12 @@ fi
 
 if [[ ! -d "/Applications/Docker.app" ]]; then
   echo "Installing Docker Desktop..."
-  brew install --cask docker
+  brew reinstall --cask docker-desktop
 fi
 
-if [[ ! -d "/Applications/Visual Studio Code.app" ]]; then
+if [[ ! -x "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" ]]; then
   echo "Installing Visual Studio Code..."
-  brew install --cask visual-studio-code
+  brew reinstall --cask visual-studio-code
 fi
 
 CODE_CLI="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
